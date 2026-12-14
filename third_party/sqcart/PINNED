@@ -1,6 +1,6 @@
 # sqcart's 3.0 library, copied by tools/vendor_sqcart.sh.
 # Do not edit: change it in sqcart, then copy it again.
-from: sqcart e961ca8c9de7d757c0d47dcaba884ac46bdbd235
+from: sqcart 29ebacf167021d29673e4f2cda089a40e7a0ad84
 copied: 2026-12-14
 30b9d9a79963301fd22527d5574d7aa4c46a1f1169caf6c37dc37ff77a6675e7  v3/build.lua
 6287b7e9e91fe66e6888a12ffb41692fb273f8f2766430b9e5e5841f43c9444e  v3/src/archive.cppm

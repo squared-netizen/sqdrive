@@ -1,6 +1,6 @@
 # squared's errors module (sq.errors), copied by tools/vendor_squared_data.sh.
 # Do not edit: change it in squared, then copy it again.
-from: squared 59fc12bc194b0f529c45441974b495a4edbe2a20
+from: squared 6bf6eb3ac72614fa949faaa5d949b8093f7e89d9
 copied: 2026-12-14
 87ff2aa739c26be8f6d3fd688a80f877a610621a63e167d92ccf9fb2ce3408c7  ./error.cppm
 0728acc9f7d312f1c99ae223fe419edc0dc5f8883d82ad6ed6ee773e17e1a5e2  ./map_guard.cppm

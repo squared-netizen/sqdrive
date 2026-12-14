@@ -1,11 +1,11 @@
 # squared's data module (sq.data), its JSON only, copied by tools/vendor_squared_data.sh.
 # Do not edit: change it in squared, then copy it again.
-from: squared 59fc12bc194b0f529c45441974b495a4edbe2a20
+from: squared 6bf6eb3ac72614fa949faaa5d949b8093f7e89d9
 copied: 2026-12-14
 31f0e0a9df106349d0c335bf83605e20fb9fd5605a392880449f0d7d7c37e897  ./json.cppm
 836e30a35ded7513528e6a2831f1c4e1ec076e562eb6f2441a1cebe00ce9b361  ./json_value.cppm
 f48a76541c895594dcdd659aa4f63474e6b267fa8506ef1c166dd5123612a3e1  ./module.cppm
-5fe479ff15ff7819c7394423c84340547e83164b6428fc7bbf46e9429d5eb2b2  ./src/json.cpp
+58a20369242b31642b000f518504a3c84e5fc87c15484b23b00cd796d8d5c59f  ./src/json.cpp
 0c72c42ddc13cb6b60bb67d6e5b8e9fa17ae4fa40e7c870807af3f487d5655df  ./src/json_error.cppm
 08e73d50bd96d80f958469620ddac34645fed0cd98d20da5841ded525b5dd1e9  ./src/json_error_code.cppm
 c6d12a11bc202cdaaef2ef4210d9c78853640dace4b5af9cd85ea849b5a98945  ./src/json_parse_options.cppm
