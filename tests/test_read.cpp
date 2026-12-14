@@ -56,44 +56,44 @@ int main() {
         o.level = 1;
         auto w = sq::cart::Writer::create(cart, o);
         check(w.has_value(), "create a cartridge");
-        if (!w) return 1;
+        if (!w.has_value()) return 1;
         static_cast<void>(w->put("SQ-INF/manifest.json", bytes(R"({"format":"squared-cartridge","format_version":3,"kind":"data","id":"t","version":"1"})")));
         static_cast<void>(w->put("maps/world.bin", big, {.store = sq::cart::Store::chunked}));
         static_cast<void>(w->put("text/fox.txt", small));
         static_cast<void>(w->put("raw/noise.bin", raw));
         auto c = w->commit();
-        check(c.has_value(), c ? "commit" : c.error().message);
+        check(c.has_value(), c.has_value() ? "commit" : c.error().what());
     }
 
     auto drive = Drive::mount(cart, {.cache_bytes = 3 * mib});
     check(drive.has_value(), "mount read-only");
-    if (!drive) return 1;
+    if (!drive.has_value()) return 1;
     {
         auto w = drive->open("text/fox.txt", mode::write);
-        check(!w && w.error().code == Code::unsupported, "a read-only mount refuses to open for writing");
-        check(!drive->remove("text/fox.txt") && !drive->rename("text/fox.txt", "x"), "and to remove or rename");
+        check(!w.has_value() && w.error().code == Code::read_only, "a read-only mount refuses to open for writing");
+        check(!drive->remove("text/fox.txt").has_value() && !drive->rename("text/fox.txt", "x").has_value(), "and to remove or rename");
     }
-    check(!Drive::mount(dir / "missing.sq"), "a missing cartridge is refused");
+    check(!Drive::mount(dir / "missing.sq").has_value(), "a missing cartridge is refused");
 
     // list, stat, open.
     auto all = drive->list();
-    check(all && all->size() == 4, "list: four entries");
+    check(all.has_value() && all->size() == 4, "list: four entries");
     auto maps = drive->list("maps/");
-    check(maps && maps->size() == 1 && maps->front().path == "maps/world.bin", "list a prefix");
+    check(maps.has_value() && maps->size() == 1 && maps->front().path == "maps/world.bin", "list a prefix");
     check(drive->stat("text/fox.txt").value().size == small.size(), "stat");
     auto missing = drive->open("nothing");
-    check(!missing && missing.error().code == Code::not_found, "opening nothing: not_found");
+    check(!missing.has_value() && kind(missing.error().code) == Kind::not_found, "opening nothing: not_found");
 
     // Reads match, across chunk boundaries and at the edges.
     auto f = drive->open("maps/world.bin");
-    check(f && f->size() == big.size(), "open a chunked file");
+    check(f.has_value() && f->size() == big.size(), "open a chunked file");
     std::mt19937_64 rng(7);
     bool same = true;
     for (int i = 0; i < 300 && same; ++i) {
         const std::uint64_t at = rng() % big.size(), n = rng() % (2 * mib);
         auto got = f->read(at, n);
         const std::uint64_t expect = std::min<std::uint64_t>(n, big.size() - at);
-        same = got && got->size() == expect && std::equal(got->begin(), got->end(), big.begin() + static_cast<std::ptrdiff_t>(at));
+        same = got.has_value() && got->size() == expect && std::equal(got->begin(), got->end(), big.begin() + static_cast<std::ptrdiff_t>(at));
     }
     check(same, "300 random ranges of a chunked file read what was put");
     check(f->read(big.size(), 10).value().empty() && f->read(big.size() + 99, 10).value().empty(), "at or past the end: nothing");
@@ -141,7 +141,7 @@ int main() {
                 for (int i = 0; i < 100; ++i) {
                     const std::uint64_t at = r() % big.size(), n = r() % 70000;
                     auto got = f->read(at, n);
-                    if (!got || !std::equal(got->begin(), got->end(), big.begin() + static_cast<std::ptrdiff_t>(at))) ok = false;
+                    if (!got.has_value() || !std::equal(got->begin(), got->end(), big.begin() + static_cast<std::ptrdiff_t>(at))) ok = false;
                 }
             });
         }
@@ -161,7 +161,7 @@ int main() {
         }
         auto d = Drive::mount(bad);
         auto r = d->open("maps/world.bin")->read(0, 100);
-        check(!r && r.error().code == Code::integrity, "a damaged chunk is refused");
+        check(!r.has_value() && kind(r.error().code) == Kind::integrity, "a damaged chunk is refused");
         check(d->open("maps/world.bin")->read(2 * mib, 100).has_value(), "chunks that are whole still read");
     }
 

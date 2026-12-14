@@ -54,8 +54,13 @@ int usage(std::ostream& out = std::cerr, int status = 2) {
     return status;
 }
 
-int fail(const Error& e) {
-    std::println(std::cerr, "sqdrive: {}{}{}", e.entry ? *e.entry : "", e.entry ? ": " : "", e.message);
+/// An error on stderr: what it was about (a cartridge or a path in it),
+/// its text, the number it concerns and the system's reason.
+int report(const Error& e, std::string_view about) {
+    std::string more;
+    if (e.at != 0) more += std::format(" (at {})", e.at);
+    if (e.system != 0 && kind(e.code) == Kind::io) more += std::format(": {}", std::strerror(e.system));
+    std::println(std::cerr, "sqdrive: {}{}{}{}", about, about.empty() ? "" : ": ", e.what(), more);
     return 1;
 }
 
@@ -83,20 +88,21 @@ double mib_per_s(std::uint64_t bytes, std::chrono::steady_clock::duration d) {
 int bench(Drive& drive, const File& f) {
     using clock = std::chrono::steady_clock;
     std::vector<std::byte> buf(64 * 1024);
-    const auto sequential = [&] {
+    const auto sequential = [&] -> Result<std::pair<std::uint64_t, clock::duration>> {
         const auto t0 = clock::now();
         std::uint64_t total = 0;
         for (std::uint64_t at = 0; at < f.size(); at += buf.size()) {
             auto got = f.read(at, std::span(buf));
-            if (!got) return std::optional<std::pair<std::uint64_t, clock::duration>>{};
+            if (!got.has_value()) return sq::cart::fail(got.error());
             total += *got;
         }
-        return std::optional(std::pair{total, clock::now() - t0});
+        return std::pair{total, clock::now() - t0};
     };
     drive.drop_cache();
     const auto cold = sequential();
+    if (!cold.has_value()) return report(cold.error(), f.path());
     const auto warm = sequential();
-    if (!cold || !warm) return fail(Error{Code::io, "a read failed", f.path()});
+    if (!warm.has_value()) return report(warm.error(), f.path());
     std::println("sequential, cold: {:.1f} MiB/s", mib_per_s(cold->first, cold->second));
     std::println("sequential, warm: {:.1f} MiB/s", mib_per_s(warm->first, warm->second));
     std::mt19937_64 rng(1);
@@ -104,7 +110,7 @@ int bench(Drive& drive, const File& f) {
     const auto t0 = clock::now();
     for (int i = 0; i < reads; ++i) {
         const std::uint64_t at = f.size() > 4096 ? rng() % (f.size() - 4096) : 0;
-        if (!f.read(at, std::span(buf).first(4096))) return fail(Error{Code::io, "a read failed", f.path()});
+        if (auto got = f.read(at, std::span(buf).first(4096)); !got.has_value()) return report(got.error(), f.path());
     }
     const auto us = std::chrono::duration<double, std::micro>(clock::now() - t0).count() / reads;
     const auto s = drive.cache_stats();
@@ -125,16 +131,16 @@ int writing(std::string_view cmd, std::vector<std::string_view> args) {
     if (const char* s = std::getenv("SQDRIVE_STAGING"); s != nullptr && *s != 0) o.staging = s;
     if (cmd == "recover" && !discard) return usage();
     auto drive = Drive::mount(std::filesystem::path(args[1]), o);
-    if (!drive) return fail(drive.error());
+    if (!drive.has_value()) return report(drive.error(), args[1]);
     Result<void> r;
     if (cmd == "write" && args.size() >= 3) {
         const auto offset = args.size() > 3 ? number(args[3]) : std::optional<std::uint64_t>(0);
         if (!offset) return usage();
         auto f = drive->open(args[2], mode::write | mode::create);
-        if (!f) return fail(f.error());
+        if (!f.has_value()) return report(f.error(), args[2]);
         std::vector<std::byte> buf(1 << 20);
         std::uint64_t at = *offset;
-        while (r && std::cin.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size())).gcount() > 0) {
+        while (r.has_value() && std::cin.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size())).gcount() > 0) {
             const auto got = static_cast<std::size_t>(std::cin.gcount());
             r = f->write(at, std::span(buf).first(got));
             at += got;
@@ -143,7 +149,7 @@ int writing(std::string_view cmd, std::vector<std::string_view> args) {
         const auto size = number(args[3]);
         if (!size) return usage();
         auto f = drive->open(args[2], mode::write);
-        if (!f) return fail(f.error());
+        if (!f.has_value()) return report(f.error(), args[2]);
         r = f->resize(*size);
     } else if (cmd == "rm" && args.size() >= 3) {
         r = drive->remove(args[2]);
@@ -152,12 +158,12 @@ int writing(std::string_view cmd, std::vector<std::string_view> args) {
     } else if (cmd != "commit" && cmd != "recover") {
         return usage();
     }
-    if (!r) return fail(r.error());
+    if (!r.has_value()) return report(r.error(), args[2]);
     if (cmd == "commit") {
         auto c = drive->commit();
-        if (!c) return fail(c.error());
+        if (!c.has_value()) return report(c.error(), args[1]);
     }
-    if (auto u = drive->unmount(); !u) return fail(u.error());
+    if (auto u = drive->unmount(); !u.has_value()) return report(u.error(), args[1]);
     const auto head = drive->head();
     std::println(std::cerr, "{}: commit {}{}", drive->path().string(), head.sequence, keep ? ", changes kept in the journal" : "");
     return 0;
@@ -181,7 +187,7 @@ int main(int argc, char** argv) {
                 else return usage();
             }
             auto n = explode(std::filesystem::path(args[1]), std::filesystem::path(args[2]), o);
-            if (!n) return fail(n.error());
+            if (!n.has_value()) return report(n.error(), args[2]);
             std::println(std::cerr, "{}: {} files", args[2], *n);
             return 0;
         }
@@ -192,30 +198,30 @@ int main(int argc, char** argv) {
             else return usage();
         }
         auto c = pack(std::filesystem::path(args[1]), std::filesystem::path(args[2]), o);
-        if (!c) return fail(c.error());
+        if (!c.has_value()) return report(c.error(), args[2]);
         std::println(std::cerr, "{}: commit {}", args[2], c->sequence);
         return 0;
     }
     if (cmd == "write" || cmd == "truncate" || cmd == "rm" || cmd == "mv" || cmd == "commit" || cmd == "recover") return writing(cmd, args);
     auto drive = Drive::mount(std::filesystem::path(args[1]));
-    if (!drive) return fail(drive.error());
+    if (!drive.has_value()) return report(drive.error(), args[1]);
     if (cmd == "ls") {
         auto list = drive->list(args.size() > 2 ? args[2] : std::string_view{});
-        if (!list) return fail(list.error());
+        if (!list.has_value()) return report(list.error(), args[1]);
         for (const Entry& e : *list) std::println("{:>14} {:<9} {}", e.size, codec_name(e.codec), e.path);
         return 0;
     }
     if (args.size() < 3) return usage();
     if (cmd == "stat") {
         auto e = drive->stat(args[2]);
-        if (!e) return fail(e.error());
+        if (!e.has_value()) return report(e.error(), args[2]);
         std::println("path:    {}\nsize:    {}\ncodec:   {}\nstored:  {}\ncommit:  {}", e->path, e->size, codec_name(e->codec), e->stored_size, e->commit);
         if (e->title) std::println("title:   {}", *e->title);
         if (e->media_type) std::println("type:    {}", *e->media_type);
         return 0;
     }
     auto f = drive->open(args[2]);
-    if (!f) return fail(f.error());
+    if (!f.has_value()) return report(f.error(), args[2]);
     if (cmd == "cat") {
         const auto offset = args.size() > 3 ? number(args[3]) : std::optional<std::uint64_t>(0);
         const auto n = args.size() > 4 ? number(args[4]) : std::optional<std::uint64_t>(f->size());
@@ -223,7 +229,7 @@ int main(int argc, char** argv) {
         std::vector<std::byte> buf(1 << 20);
         for (std::uint64_t at = *offset, left = *n; left > 0;) {
             auto got = f->read(at, std::span(buf).first(static_cast<std::size_t>(std::min<std::uint64_t>(left, buf.size()))));
-            if (!got) return fail(got.error());
+            if (!got.has_value()) return report(got.error(), args[2]);
             if (*got == 0) break;
             std::cout.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(*got));
             at += *got, left -= *got;

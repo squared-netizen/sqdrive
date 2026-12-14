@@ -5,7 +5,7 @@
 // write touched named again; commit policies and backpressure; the lock.
 // And crashes, in a child process stopped dead: unsynced changes lost,
 // synced ones replayed, a torn tail ignored, a commit that did or did not
-// land, and a cartridge another writer moved on (Code::conflict).
+// land, and a cartridge another writer moved on (Code::journal_behind).
 
 #include <stdlib.h>
 #include <sys/wait.h>
@@ -63,7 +63,7 @@ fs::path cartridge(std::string_view name, std::initializer_list<std::tuple<std::
         static_cast<void>(w->put(path, content, {.flags = rw, .store = chunked ? sq::cart::Store::chunked : sq::cart::Store::automatic}));
     }
     auto c = w->commit();
-    check(c.has_value(), c ? "make a cartridge" : c.error().message);
+    check(c.has_value(), c.has_value() ? "make a cartridge" : c.error().what());
     return p;
 }
 
@@ -80,11 +80,11 @@ MountOptions writing(Policy policy = Policy::explicit_only) {
 /// What the cartridge itself holds at `path` (through sq.cart, not the Drive).
 std::optional<std::vector<std::byte>> committed(const fs::path& cart, std::string_view path) {
     auto a = sq::cart::Archive::open(cart);
-    if (!a) return std::nullopt;
+    if (!a.has_value()) return std::nullopt;
     auto e = a->find(path);
-    if (!e) return std::nullopt;
+    if (!e.has_value()) return std::nullopt;
     auto b = a->read(*e);
-    if (!b) return std::nullopt;
+    if (!b.has_value()) return std::nullopt;
     return *b;
 }
 
@@ -143,8 +143,8 @@ int main() {
         }
         {
             auto d = Drive::mount(cart, writing());
-            check(d.has_value(), d ? "mount read-write" : d.error().message);
-            if (!d) return 1;
+            check(d.has_value(), d.has_value() ? "mount read-write" : d.error().what());
+            if (!d.has_value()) return 1;
             auto f = d->open("map.bin", mode::write);
             check(f.has_value(), "open for writing");
             const auto patch = pattern(3000, 2);
@@ -153,11 +153,11 @@ int main() {
             check(f->read(0, model.size()).value() == model, "reads see it before the commit");
             check(sq::cart::Archive::open(cart).has_value() && committed(cart, "map.bin") != model, "and the cartridge does not, yet");
             auto c = d->commit();
-            check(c && c->sequence == 2, c ? "commit" : c.error().message);
+            check(c.has_value() && c->sequence == 2, c.has_value() ? "commit" : c.error().what());
             check(f->read(0, model.size()).value() == model, "reads see it after the commit");
             check(d->staged_bytes() == 0, "nothing staged after it");
             auto unchanged = d->commit();
-            check(unchanged && unchanged->sequence == 2, "a commit of nothing is no commit");
+            check(unchanged.has_value() && unchanged->sequence == 2, "a commit of nothing is no commit");
         }
         check(committed(cart, "map.bin") == model, "the cartridge holds it");
         auto a = sq::cart::Archive::open(cart);
@@ -203,15 +203,15 @@ int main() {
             check(d->rename("a.txt", "tmp").has_value() && d->rename("b.txt", "a.txt").has_value() && d->rename("tmp", "b.txt").has_value(), "swap a and b");
             check(d->rename("big.bin", "moved/big.bin").has_value(), "rename a chunked file");
             check(d->remove("gone.txt").has_value(), "remove a file");
-            check(!d->open("gone.txt"), "it is gone");
+            check(!d->open("gone.txt").has_value(), "it is gone");
             auto h = d->open("huge.bin", mode::write | mode::create);
             check(h->write(0, huge).has_value(), "a new file past the unchunked limit");
             auto names = d->list();
             std::vector<std::string> paths;
             for (const auto& e : *names) paths.push_back(e.path);
             check(paths == std::vector<std::string>{"SQ-INF/manifest.json", "a.txt", "b.txt", "huge.bin", "moved/big.bin", "new/file.txt"}, "list shows what is staged");
-            check(!d->rename("SQ-INF/manifest.json", "m"), "the manifest stays");
-            check(!d->open("../x", mode::write | mode::create), "a bad path is refused");
+            check(!d->rename("SQ-INF/manifest.json", "m").has_value(), "the manifest stays");
+            check(!d->open("../x", mode::write | mode::create).has_value(), "a bad path is refused");
             check(d->commit().has_value(), "commit");
         }
         check(committed(cart, "a.txt") == bytes("B") && committed(cart, "b.txt") == bytes("A"), "the swap landed");
@@ -235,11 +235,11 @@ int main() {
         }
         auto d = Drive::mount(cart, writing());
         auto f = d->open("fixed.txt", mode::write);
-        check(!f && f.error().code == Code::unsupported, "an entry without w is not opened for writing");
-        check(!d->remove("fixed.txt"), "nor removed");
+        check(!f.has_value() && f.error().code == Code::not_writable, "an entry without w is not opened for writing");
+        check(!d->remove("fixed.txt").has_value(), "nor removed");
         check(d->open("fixed.txt").has_value(), "but it reads");
         auto other = Drive::mount(cart, writing());
-        check(!other && other.error().code == Code::busy, "a second read-write mount gets Code::busy");
+        check(!other.has_value() && kind(other.error().code) == Kind::busy, "a second read-write mount is busy");
         check(Drive::mount(cart).has_value(), "a read-only one is fine");
     }
 
@@ -260,8 +260,8 @@ int main() {
             auto d = Drive::mount(cart, o);
             auto f = d->open("f.bin", mode::write);
             Result<void> r;
-            for (int i = 0; i < 5 && r; ++i) r = f->write(static_cast<std::uint64_t>(i) * mib, pattern(mib, 9));
-            check(!r && r.error().code == Code::limit, "explicit_only: past staging_bytes, Code::limit");
+            for (int i = 0; i < 5 && r.has_value(); ++i) r = f->write(static_cast<std::uint64_t>(i) * mib, pattern(mib, 9));
+            check(!r.has_value() && r.error().code == Code::staging_full && r.error().at > 0, "explicit_only: past staging_bytes, Code::staging_full");
             check(d->commit().has_value() && f->write(0, bytes("ok")).has_value(), "and after a commit, writes go on");
         }
     }
@@ -271,7 +271,7 @@ int main() {
         return in_child([&] {
             if (point) ::setenv("SQDRIVE_CRASH", point->c_str(), 1);
             auto d = Drive::mount(cart, writing());
-            if (!d) std::_Exit(3);
+            if (!d.has_value()) std::_Exit(3);
             body(*d);
             std::_Exit(0);  // a crash: no unmount
         });
@@ -284,7 +284,7 @@ int main() {
             static_cast<void>(d.open("f.txt", mode::write)->write(0, bytes("LOST!!")));
         });
         auto d = Drive::mount(cart, writing());
-        check(d.has_value(), d ? "mount after a crash" : d.error().message);
+        check(d.has_value(), d.has_value() ? "mount after a crash" : d.error().what());
         check(d->open("f.txt")->read(0, 6).value() == bytes("synced"), "synced changes are replayed; unsynced ones are lost");
         check(committed(cart, "f.txt") == bytes("before"), "and the cartridge was not touched");
         check(d->commit().has_value(), "commit them");
@@ -307,7 +307,7 @@ int main() {
             std::ofstream(journal, std::ios::binary | std::ios::app) << "\x40\x00\x00\x00\x02torn half a record";
         }
         auto d = Drive::mount(cart, writing());
-        check(d && d->open("f.txt")->read(0, 6).value() == bytes("synced"), "a torn tail is ignored");
+        check(d.has_value() && d->open("f.txt")->read(0, 6).value() == bytes("synced"), "a torn tail is ignored");
     }
     {
         const auto cart = cartridge("before.sq", {{"f.txt", bytes("before"), false}});
@@ -318,7 +318,7 @@ int main() {
         check(status == 86, "the child stopped before its commit");
         check(committed(cart, "f.txt") == bytes("before"), "the commit did not land");
         auto d = Drive::mount(cart, writing());
-        check(d && d->open("f.txt")->read(0, 6).value() == bytes("commit"), "its changes are replayed");
+        check(d.has_value() && d->open("f.txt")->read(0, 6).value() == bytes("commit"), "its changes are replayed");
         check(d->commit().has_value() && committed(cart, "f.txt") == bytes("commit"), "and commit");
     }
     {
@@ -330,7 +330,7 @@ int main() {
         check(status == 86, "the child stopped after its commit");
         check(committed(cart, "f.txt") == bytes("landed"), "the commit landed");
         auto d = Drive::mount(cart, writing());
-        check(d.has_value(), d ? "mount knows it landed" : d.error().message);
+        check(d.has_value(), d.has_value() ? "mount knows it landed" : d.error().what());
         check(d->staged_bytes() == 0 && d->commit()->sequence == 2, "nothing is replayed or committed twice");
     }
     {
@@ -347,11 +347,11 @@ int main() {
             static_cast<void>(w->commit());
         }
         auto d = Drive::mount(cart, writing());
-        check(!d && d.error().code == Code::conflict, "a cartridge moved on by another writer: Code::conflict");
+        check(!d.has_value() && d.error().code == Code::journal_behind, "a cartridge moved on by another writer: Code::journal_behind");
         auto o = writing();
         o.discard_journal = true;
         auto d2 = Drive::mount(cart, o);
-        check(d2 && d2->open("f.txt")->read(0, 6).value() == bytes("before"), "discard_journal sets it aside");
+        check(d2.has_value() && d2->open("f.txt")->read(0, 6).value() == bytes("before"), "discard_journal sets it aside");
         bool aside = false;
         for (const auto& e : fs::directory_iterator(d2->journal_path().parent_path())) aside = aside || e.path().filename().string().starts_with("journal.conflict-");
         check(aside, "and keeps it, as journal.conflict-<time>");
@@ -376,7 +376,7 @@ int main() {
             random_edits(*file, f, 77, 25, 6 * mib);
         }
         auto d = Drive::mount(cart, writing());
-        check(d && d->open("n.bin")->read(0, f.size() + 10).value() == f, "25 random edits and a rename, synced, survive a crash");
+        check(d.has_value() && d->open("n.bin")->read(0, f.size() + 10).value() == f, "25 random edits and a rename, synced, survive a crash");
         check(d->commit().has_value() && committed(cart, "n.bin") == f && !committed(cart, "m.bin"), "and commit");
         check(checks(cart), "check passes");
     }

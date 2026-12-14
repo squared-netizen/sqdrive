@@ -60,25 +60,25 @@ int main() {
     quick.sync = false;
     quick.level = 3;
     auto packed = pack(src, cart, {.leave_out = {"build"}, .write = quick});
-    check(packed.has_value(), packed ? "pack" : packed.error().message);
+    check(packed.has_value(), packed.has_value() ? "pack" : packed.error().what());
     check(!pack(src, cart).has_value(), "pack refuses a cartridge that is there");
 
     // The Drive reads what pack made: build/ and .git/ left out, the big file chunked.
     {
         auto drive = Drive::mount(cart);
         check(drive.has_value(), "the packed cartridge mounts");
-        if (drive) {
-            check(drive->stat("src/main.cpp").has_value() && !drive->stat("build/app.o") && !drive->stat(".git/HEAD"),
+        if (drive.has_value()) {
+            check(drive->stat("src/main.cpp").has_value() && !drive->stat("build/app.o").has_value() && !drive->stat(".git/HEAD").has_value(),
                   "build/ (left out) and .git/ (a dot folder) not packed");
             auto e = drive->stat("assets/world.bin");
-            check(e && e->codec == sq::cart::Codec::chunked && e->size == big, "the big file, chunked");
+            check(e.has_value() && e->codec == sq::cart::Codec::chunked && e->size == big, "the big file, chunked");
         }
     }
 
     const fs::path out = root / "exploded";
     auto files = explode(cart, out);
-    check(files.has_value(), files ? "explode" : files.error().message);
-    check(files && *files == 3, "three files: the manifest, main.cpp, world.bin");
+    check(files.has_value(), files.has_value() ? "explode" : files.error().what());
+    check(files.has_value() && *files == 3, "three files: the manifest, main.cpp, world.bin");
     check(read(out / "src/main.cpp") == "int main() {}\n", "a small file, the same");
     check(fs::file_size(out / "assets/world.bin") == big && read(out / "assets/world.bin") == read(src / "assets/world.bin"),
           "the big file, the same bytes");
