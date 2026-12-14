@@ -15,7 +15,7 @@ import sq.drive;
 using namespace sq::drive;
 
 auto drive = Drive::mount("world.sq", {.access = Access::read_write, .staging = app_dir / "drive"});
-if (!drive) { std::println(std::cerr, "{}", drive.error().message); return 1; }
+if (!drive.has_value()) { std::println(std::cerr, "{}", drive.error().what()); return 1; }
 auto map = drive->open("world/map.bin", mode::write);
 auto tile = map->read(offset, 4096);     // verified; only the chunks it covers
 map->write(offset, patch);               // staged in memory: 1 MiB chunks
@@ -31,7 +31,7 @@ not chunked), least recently used first out, bounded in bytes and keyed by
 content, so an unchanged chunk stays cached across commits.
 
 **Writing.** A read-write mount holds sqcart's writer lock until it
-unmounts (a second one gets `Code::busy`). Writes change 1 MiB chunks in
+unmounts (a second one gets a code of `Kind::busy`). Writes change 1 MiB chunks in
 memory; `sync()` appends what changed to the journal in the staging folder
 (one per cartridge, never beside it) and flushes it, and the synced chunks
 leave memory: they are read back from the journal. Past `memory_bytes` a
@@ -45,7 +45,7 @@ write to a path being committed waits for it. With the `budget` policy
 (the default) commits run on a thread of their own, past `commit_bytes` or
 once the oldest change is `commit_after` old, and at unmount; with
 `explicit_only` only on `commit()`; with `on_unmount` also at unmount. Past
-`staging_bytes` a write waits for a commit (`budget`) or gets `Code::limit`.
+`staging_bytes` a write waits for a commit (`budget`) or gets `Code::staging_full`.
 Files the Drive makes are stored chunked, so later commits write only the
 chunks they change. After a commit with nothing else staged, the Drive
 compacts the cartridge (§10.4) when `compact_min_bytes` and `compact_at` of
@@ -59,7 +59,7 @@ to its last sync whose checksum passes (a torn tail is dropped) and:
 | --- | --- |
 | at the segments' commit | replays them all; it commits as the policy says |
 | one commit on, with the time a segment wrote down before committing | knows that commit landed: drops that segment and those before it, replays the ones after |
-| anywhere else (another writer committed) | refuses with `Code::conflict`, or, with `discard_journal`, sets the segments aside as `journal.conflict-<time>.<n>` |
+| anywhere else (another writer committed) | refuses with `Code::journal_behind`, or, with `discard_journal`, sets the segments aside as `journal.conflict-<time>.<n>` |
 
 ```sh
 sqdrive ls CART [PREFIX]
@@ -86,6 +86,24 @@ at the commit a MiB at a time, and explode writes a chunked entry a
 verified chunk at a time. The SDK's tools pack and explode through these
 (square's workspaces), never through sqcart directly: sqcart is the format,
 the Drive is how the tools move cartridges.
+
+## Errors
+
+The Drive's errors are sqcart's: `Error` is squared's 12-byte error
+(sq.errors), with a `code` (one per failure), the number it concerns in
+`at` and errno in `system`. Branch on `kind(code)` for the coarse class
+(`Kind::not_found`, `Kind::busy`, `Kind::conflict`, ...) and on the code
+for the detail; `what()` is fixed text. The Drive's own codes (its
+journal, staging and SQ-INF/ rule) are in sqcart's list with the rest, so
+an app checks one kind of error for both. Where a journal is the problem,
+`at` is the segment's number.
+
+```cpp
+if (auto f = drive->open(path, mode::write | mode::create); !f.has_value()) {
+    if (kind(f.error().code) == Kind::busy) ...      // another writer has the cartridge
+    log(path, f.error().what());                     // "mounted read-only, or unmounted"
+}
+```
 
 ## On Android, and in sqterm
 

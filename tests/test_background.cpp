@@ -69,11 +69,11 @@ MountOptions writing(Policy policy) {
 
 std::optional<std::vector<std::byte>> committed(const fs::path& cart, std::string_view path, std::uint64_t at, std::uint64_t n) {
     auto a = sq::cart::Archive::open(cart);
-    if (!a) return std::nullopt;
+    if (!a.has_value()) return std::nullopt;
     auto e = a->find(path);
-    if (!e) return std::nullopt;
+    if (!e.has_value()) return std::nullopt;
     auto b = a->read_range(*e, at, n);
-    if (!b) return std::nullopt;
+    if (!b.has_value()) return std::nullopt;
     return *b;
 }
 
@@ -115,7 +115,7 @@ int main() {
         bool ok = true;
         {
             auto d = Drive::mount(cart, o);
-            check(d.has_value(), d ? "mount, budget" : d.error().message);
+            check(d.has_value(), d.has_value() ? "mount, budget" : d.error().what());
             auto f = d->open("video.bin", mode::write | mode::create);
             for (std::uint64_t k = 0; k * block < total && ok; ++k) {
                 ok = f->write(k * block, pattern(block, static_cast<unsigned>(k))).has_value();
@@ -137,7 +137,7 @@ int main() {
         }
         check(same, "the cartridge holds every byte (40 random ranges)");
         auto a = sq::cart::Archive::open(cart);
-        check(a && a->find("video.bin")->size == total && a->find("video.bin")->codec == sq::cart::Codec::chunked, "one chunked entry of 256 MiB");
+        check(a.has_value() && a->find("video.bin")->size == total && a->find("video.bin")->codec == sq::cart::Codec::chunked, "one chunked entry of 256 MiB");
         check(checks(cart), "check passes");
     }
 
@@ -182,10 +182,10 @@ int main() {
             threads.emplace_back([&, t] {
                 auto own = d->open(std::format("own-{}.bin", t), mode::write | mode::create);
                 auto shared = d->open("shared.bin", mode::write);
-                if (!own || !shared) ok = false;
+                if (!own.has_value() || !shared.has_value()) ok = false;
                 for (std::uint64_t k = 0; k < 32 && ok; ++k) {
                     const auto b = pattern(64 * 1024, t * 1000 + static_cast<unsigned>(k));
-                    if (!own->write(k * 64 * 1024, b) || !shared->write((t * 32 + k) * 64 * 1024, b)) ok = false;
+                    if (!own->write(k * 64 * 1024, b).has_value() || !shared->write((t * 32 + k) * 64 * 1024, b).has_value()) ok = false;
                 }
             });
         }
@@ -251,12 +251,12 @@ int main() {
         check(committed(cart, "a.txt", 0, 5).has_value() == landed, std::format("{}: the commit {}", point, landed ? "landed" : "did not land"));
         check(!committed(cart, "b.txt", 0, 6), std::format("{}: b.txt was written during it, not in it", point));
         auto d = Drive::mount(cart, writing(Policy::explicit_only));
-        check(d.has_value(), d ? std::format("{}: mount", point) : d.error().message);
-        if (!d) continue;
+        check(d.has_value(), d.has_value() ? std::format("{}: mount", point) : d.error().what());
+        if (!d.has_value()) continue;
         check(d->open("a.txt")->read(0, 5).value() == bytes("first") && d->open("b.txt")->read(0, 6).value() == bytes("second"),
               std::format("{}: both files are there", point));
         auto c = d->commit();
-        check(c && c->sequence == (landed ? 3u : 2u), std::format("{}: one commit more, nothing committed twice", point));
+        check(c.has_value() && c->sequence == (landed ? 3u : 2u), std::format("{}: one commit more, nothing committed twice", point));
         check(committed(cart, "a.txt", 0, 5) == bytes("first") && committed(cart, "b.txt", 0, 6) == bytes("second"), std::format("{}: both committed", point));
     }
 
